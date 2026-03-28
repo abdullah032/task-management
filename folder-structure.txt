@@ -1,0 +1,15 @@
+/src
+  /config         # Environment variables & DB connection
+  /controllers    # Handles req/res logic
+  /dtos           # Data Transfer Objects (Zod schemas)
+  /middlewares    # Auth, Rate-limiting, Error handling
+  /models         # Mongoose Schemas
+  /routes         # Express Route definitions
+  /services       # Business logic (The "Brain" of the app)
+  app.ts          # Express setup
+  server.ts       # Entry point
+
+
+
+
+  

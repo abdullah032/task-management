@@ -1,0 +1,1498 @@
+folder structure:
+/src
+  /config         # Environment variables & DB connection
+  /controllers    # Handles req/res logic
+  /dtos           # Data Transfer Objects (Zod schemas)
+  /middlewares    # Auth, Rate-limiting, Error handling
+  /models         # Mongoose Schemas
+  /routes         # Express Route definitions
+  /services       # Business logic (The "Brain" of the app)
+  app.ts          # Express setup
+  server.ts       # Entry point
+.env
+package.json
+
+
+------------------------------Folder Config---------------
+connectDB.js:
+import mongoose from "mongoose";
+
+async function connectDB() {
+  try {
+    await mongoose.connect(process.env.DATABASE_URL);
+    console.log("App connected to mongoDB!");
+  } catch (error) {
+    console.log(error);
+  }
+}
+
+connectDB();
+
+passport.config.js:
+import passport from "passport";
+import passportLocal from "passport-local";
+import mongoDB from "../models/mongoDB.js";
+import passwordSecurity from "../utils/password.js";
+
+const LocalStrategy = passportLocal.Strategy;
+
+async function verifyCallback(username, password, done) {
+  try {
+    // body should include email and password
+    // Check if user exist by email
+    console.log("Passport 1");
+    const user = await mongoDB.find(
+      "User",
+      { email: username },
+      { email: true, username: true, hash: true, salt: true },
+      { skip: 0, limit: 1 },
+    );
+
+    if (!user.length) {
+      return done(null, false, {
+        message: "Invalid email or password. Please try again.",
+      });
+    }
+    console.log("Passport 2");
+    const { hash, salt } = user[0];
+
+    if (!passwordSecurity.verify(password, hash, salt)) {
+      console.log("Passport 3");
+      return done(null, false, {
+        message: "Invalid email or password. Please try again.",
+      });
+    }
+
+    return done(null, user[0]);
+  } catch (error) {
+    console.log("error");
+    done(error);
+  }
+}
+
+const customFields = { passwordField: "password", usernameField: "email" };
+const Strategy = new LocalStrategy(customFields, verifyCallback);
+
+passport.use(Strategy);
+
+passport.serializeUser((user, done) => {
+  console.log("Serializer");
+  done(null, user._id);
+});
+
+passport.deserializeUser(async (id, done) => {
+  try {
+    const user = await mongoDB.findById("User", id);
+    return done(null, user);
+  } catch (error) {
+    return done(error);
+  }
+});
+
+redisClient.js:
+import Redis from "ioredis";
+
+const redis = new Redis({
+  host: "127.0.0.1",
+  port: 6379,
+});
+
+export default redis;
+
+session.config.js:
+import MongoStore from "connect-mongo";
+import session from "express-session";
+
+const sessionStore = MongoStore.create({
+  collectionName: "session",
+  mongoUrl: process.env.DATABASE_URL,
+  stringify: true,
+  ignoreErrors: true,
+  touchAfter: 24 * 3600, //It tells the store: "Only update the database if the session data has actually changed, OR if 24 hours have passed since the last update.
+  crypto: {
+    secret: "secret",
+  },
+});
+
+sessionStore.on("error", (err) => {
+  if (err.message.includes("Unable to find the session to touch")) return;
+  console.error("Critical Session Store Error:", err);
+});
+
+const sessionConfig = session({
+  secret: "secret",
+  saveUninitialized: true,
+  resave: false,
+  store: sessionStore,
+  name: "sessionID",
+  cookie: {
+    secure: false,
+    httpOnly: true,
+    path: "/",
+    sameSite: true,
+    maxAge: 1000 * 60 * 60 * 168, // 7 days
+  },
+});
+
+export default sessionConfig;
+
+
+------------------------------Folder controllers ---------------
+
+-------------Inside User folder (controller>user) --------
+changePass.controller.js:
+import getUserById from "../../services/getUserById.js";
+import updatePassword from "../../services/updatePassword.js";
+import pass from "../../utils/password.js";
+
+export default async function changePass(req, res, next) {
+  try {
+    // Extract id from params
+    const { id } = req.params;
+
+    // Extract user id from user object in req
+    const uId = req.user._id;
+
+    // Destructure req.body object
+    const { oldPassword, password } = req.body;
+
+    // get user by id for extract hash and salt
+    const user = await getUserById(id);
+
+    // If the action is not perform by the same user
+    if (String(id) !== String(uId)) {
+      throw { error: "Action Rejected!", status: 400 };
+    }
+
+   
+    // Check user old password is correct
+    const verify = pass.verify(String(oldPassword), user.hash, user.salt);
+
+    // If password is not correct
+    if (!verify) {
+      throw { error: "Wrong Password", status: 400 };
+    }
+
+    // convert new password into hash and salt
+    const salt = pass.salt();
+    const hash = pass.hash(password, salt);
+
+    // Update user
+    await updatePassword(id, hash, salt);
+
+    //If password successfully changed
+    req.logout((e) => console.log(e));
+    res.status(200).json({ msg: "Password change", status: 200 });
+  } catch (error) {
+    // Send error to next
+    next(error);
+  }
+}
+
+create.controller.js:
+import createUser from "../../services/createUser.js";
+import verifyEmail from "../../services/verifyEmail.js";
+
+export default async function createHandler(req, res, next) {
+  try {
+    //  Extract token from req.params
+    const { token } = req.params;
+   
+    // Check is token correct
+    const result = await verifyEmail(token);
+    const response = await createUser(result);
+    // If everything is ok
+    res.status(200).send(`
+        <h1>Your email has been verified!</h1>
+        <p>Go to <a href="http://localhost:5173/login">login</a> page!</p>  
+      `);
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+delete.controler.js 
+The function is just defined, but doing nothing so far.
+
+forgetPassword.controller.js:
+import getUser from "../../services/getUser.js";
+import sendEmail from "../../services/sendEmail.js";
+import jwt from "../../utils/jwt.js";
+
+export default async function forgetPasswordHandler(req, res, next) {
+  try {
+    const { email } = req.body;
+    const user = await getUser({ email });
+
+    if (!user.length) {
+      return next({
+        error: "No such user found with this email!",
+        status: 404,
+      });
+    }
+
+    const token = jwt.token(
+      { email },
+      process.env.EMAIL_SECRET_KEY,
+      process.env.FORGET_PASSWORD_OTP_EXPIRY,
+    );
+
+    await sendEmail(email, token, "/api/v1/user/auth/reset-password/");
+    res.status(200).json({ msg: "Please verify you email!" });
+  } catch (error) {
+    next(error);
+  }
+}
+
+getController.js:
+import getUser from "../../services/getUserById.js";
+import mongoose from "mongoose";
+export default async function get(req, res, next) {
+  try {
+    const { _id: id } = req.user;
+
+    // if (!mongoose.Types.ObjectId.isValid(id)) {
+    //   throw { error: "Invalid Id!", status: 400 };
+    // }
+    const response = await getUser(id);
+
+    if (response === null) {
+      throw { error: "No such use found!", status: 404 };
+    }
+    return res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+}
+
+loginController.js:
+import login from "../../services/login.js";
+
+export default async function login(req, res, next) {
+  try {
+    const body = req.body;
+    const response = await login(body);
+    res.status(200).json({ user: response });
+  } catch (err) {
+    next(err);
+    if (err.status === 400) {
+      return res.status(400).json({ error: "Unauthorized" });
+    }
+    return res.status(500).json({ error: "Internal issue!" });
+  }
+}
+
+logoutOut.js:
+export default function logout(req, res) {
+  req.logOut((e) => console.log(e));
+  res.json({ msg: "You are logged out!" });
+}
+
+
+passportLogin.controller.js:
+import passport from "passport";
+export default function passportLogin(req, res, next) {
+  console.log("Login runs");
+  passport.authenticate("local", (err, user, info) => {
+    if (err) return next(err);
+
+    if (!user) return next({ status: 401, error: info.message });
+
+    req.logIn(user, (err) => {
+      if (err) {
+        return next(err);
+      }
+      return res.status(200).json({ user });
+    });
+    // ----------------------------
+  })(req, res, next);
+}
+
+resetPassword.controller.js:
+import getUser from "../../services/getUser.js";
+import verifyEmail from "../../services/verifyEmail.js";
+
+export default async function resetPasswordHandler(req, res, next) {
+  try {
+    const { id: token } = req.params;
+    const verify = await verifyEmail(token);
+    const user = await getUser({ email: verify.email });
+    const errorMessage = req.flash("validation_msg") || {};
+    console.log(errorMessage);
+    res.status(200).render("pages/resetPassword", {
+      id: user[0]._id,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+signUp.controller:
+import signup from "../../services/signup.js";
+export default async function create(req, res, next) {
+  try {
+    //
+    const data = req.body;
+    const response = await signup(data);
+
+    res.status(201).json(response);
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+update.controller.js:
+import updateUser from "../../services/updateUser.js";
+
+export default async function update(req, res, next) {
+  try {
+    // extract id from req.params
+    const { id } = req.params;
+
+    // req.body
+    const data = req.body;
+
+    // Update user
+    const response = await updateUser(id, data);
+
+    // If everything is ok
+    res.status(200).json(response);
+  } catch (error) {
+    next({ error: "Bad request!", status: 400 });
+  }
+}
+
+updatePassword.controller.js:
+import pass from "../../utils/password.js";
+import updatePassword from "../../services/updatePassword.js";
+
+export default async function updatePasswordHandler(req, res, next) {
+  try {
+    const { password, id } = req.body;
+    const salt = pass.salt();
+    const hash = pass.hash(password, salt);
+    const update = await updatePassword(id, hash, salt);
+
+    res.send(`
+      <h1>You password has been reset!</h1>
+        <p>Click here to <a href="http://localhost:5173/login">login<a/></p>
+      `);
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+-----------Folder task (controller > task)-----------
+create.conroller.js:
+import createTask from "../../services/createTask.js";
+import countItems from "../../services/countItems.js";
+
+export default async function createHandler(req, res) {
+  try {
+    const data = req.body;
+
+    const { _id: id } = req.user;
+
+    data.userId = id;
+
+    const totalTask = await countItems("Task", { userId: id });
+
+    const response = await createTask(data);
+
+    res.status(200).json(response);
+  } catch (error) {
+    console.log(error);
+    return res.status(500).json({
+      error: "Internal Issue",
+    });
+  }
+}
+
+delete.controller.js:
+import deleteTask from "../../services/deleteTask.js";
+import mongoose from "mongoose";
+export default async function deleteHandler(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { _id: uId } = req.user;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return next({ error: "Invalid Task ID!", status: 400 });
+    }
+    const response = await deleteTask(id, uId);
+    return res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+getAll.controller.js:
+import getAllTasks from "../../services/getAllTask.js";
+
+export default async function getHandler(req, res) {
+  try {
+    const { _id: id } = req.user;
+
+    const url = req.protocol + "://" + req.get("host") + req.originalUrl;
+
+    const response = await getAllTasks(id, url);
+
+    return res.status(200).json(response);
+  } catch (error) {
+    return res.status(500).json({ error: "Internal Issue!" });
+  }
+}
+
+getById.controller.js:
+import getTaskById from "../../services/getTaskById.js";
+
+export default async function getByIdHandler(req, res, next) {
+  try {
+    const taskId = req.params.id;
+    const userId = String(req.user._id);
+
+    const response = await getTaskById(taskId, userId);
+    return res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+}
+
+update.controller.js:
+import updateTask from "../../services/updateTask.js";
+import mongoose from "mongoose";
+export default async function updateHandler(req, res, next) {
+  try {
+    const data = req.body;
+
+    const { id } = req.params;
+    const { _id: uId } = req.user;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return next({ error: "Invalid Task Id", status: 400 });
+    }
+
+    const response = await updateTask(id, uId, data);
+
+    res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+------------------------------Folder dtos ---------------
+task.validation.js:
+import zod from "zod";
+
+const validation = (() => {
+  // Create Task
+  const create = new zod.object({
+    title: zod.string(),
+    description: zod.string().optional(),
+    priority: zod.number().optional(),
+  });
+
+  // Update task
+  const update = new zod.object({
+    title: zod.string().min(1).optional(),
+    description: zod.string().optional(),
+    isComplete: zod.boolean().optional(),
+    priority: zod.number().optional(),
+  });
+
+  return { create, update };
+})();
+
+export default validation;
+
+user.validation.js:
+import zod from "zod";
+
+const validation = (() => {
+  // Change pass
+  const changePass = zod
+    .object({
+      oldPassword: zod.string(),
+      password: zod.string().min(8, "Password must be at least 8 characters"),
+      confirmPassword: zod.string(),
+    })
+    .refine((schema) => schema.password === schema.confirmPassword, {
+      error: "Passwords doesn't match!",
+      path: ["Passwords"],
+    });
+
+  // Create user
+  const create = zod
+    .object({
+      email: zod.email(),
+      username: zod.string().min(3, "Type proper username"),
+      password: zod.string().min(8, "Password must be at least 8 characters"),
+      confirmPassword: zod.string(),
+    })
+    .refine((schema) => schema.password === schema.confirmPassword, {
+      error: "Password doesn't match!",
+      path: ["Passwords"],
+    });
+
+  //Login
+  const login = zod.object({
+    email: zod.email(),
+    password: zod.string(),
+  });
+
+  // Reset password
+  const resetPass = zod
+    .object({
+      password: zod.string().min(8, "Password must be at least 8 characters"),
+      confirmPassword: zod.string(),
+      id: zod.string(),
+    })
+    .refine((schema) => schema.password === schema.confirmPassword, {
+      error: "Password doesn't match!",
+      path: ["Passwords"],
+    });
+
+  // Update User
+  const update = zod.object({
+    username: zod.string().optional(),
+  });
+
+  const forgetPassword = zod.object({
+    email: zod.string().optional(),
+  });
+
+  return { update, create, resetPass, changePass, login, forgetPassword };
+})();
+
+export default validation;
+
+------------------------------Folder middlewares ---------------
+errorHandler.middleware.js:
+export default function errorHandlerMiddleware(err, req, res, next) {
+  console.log(err);
+  // 2. Handle Mongoose CastErrors specifically
+  if (res.headersSent) {
+    return next(err);
+  }
+
+  if (err.status) {
+    return res.status(err.status).json({ ...err });
+  }
+
+  return res.status(500).json({ error: "Internal Issues!" });
+}
+
+isAuthenticated.middleware.js:
+export default function isAuthenticated(req, res, next) {
+  if (req.isAuthenticated()) {
+    return next();
+  }
+
+  return res.status(401).json({ error: "Unauthenticated!" });
+}
+
+rateLimiting.middleware.js:
+import { RateLimiterRedis } from "rate-limiter-flexible";
+import redisClient from "../config/redisClient.js";
+const requestLimiter = new RateLimiterRedis({
+  storeClient: redisClient,
+  points: 5, //attempts
+  duration: 180, //second (3 minutes)
+  keyPrefix: "requestLimiter",
+});
+
+export default async function rateLimiting(req, res, next) {
+  try {
+    const remoteAddress = `${req.ip}:${req.body.email}`;
+
+    await requestLimiter.consume(remoteAddress);
+    await next();
+  } catch (error) {
+    console.log("Limit up");
+    if (error?.msBeforeNext) {
+      return next({
+        error: "Too many attempts. Try again later!",
+        status: 429,
+      });
+    }
+
+    next(error);
+  }
+}
+
+validate.middleware.js:
+import zod from "zod";
+import validationErrorHandler from "../utils/validationErrorHandler.js";
+export default function validateMiddleware(schema) {
+  return (req, res, next) => {
+    try {
+      const body = req.body;
+      const response = schema.parse(body);
+      req.body = response;
+      next();
+    } catch (e) {
+      console.log("Validation runs errors");
+      if (e instanceof zod.ZodError)
+        if (req.accepts("html") && req.path.includes("/auth/reset-password")) {
+          req.flash("validation_msg", {
+            status: 400,
+            ...validationErrorHandler(e),
+          });
+          return req.session.save((err) => {
+            if (err) return err;
+            res.redirect(req.get("referer") || "back");
+          });
+        }
+      next({
+        status: 400,
+        ...validationErrorHandler(e),
+      });
+    }
+  };
+}
+
+
+------------------------------Folder models ---------------
+mongoDB.js:
+import Task from "./taskModal.js";
+import User from "./userModal.js";
+import OTP from "./otpModal.js";
+
+const collections = { Task, User, OTP };
+const defaultPag = { skip: 0, limit: 0 };
+
+const mongoDB = (() => {
+  const find = (
+    collection,
+    filter = {},
+    projection = null,
+    pagination = defaultPag,
+  ) =>
+    collections[collection]
+      .find(filter, projection)
+      .sort({ createdAt: -1 })
+      .skip(pagination.skip)
+      .limit(pagination.limit);
+
+  const findById = (collection, id, projection = null) =>
+    collections[collection].findById(id, projection);
+
+  const update = (collection, filter, newData) =>
+    collections[collection].findByIdAndUpdate(filter, newData);
+
+  const del = (collection, filter = {}) =>
+    collections[collection].findByIdAndDelete(filter);
+
+  const create = (collection, data) => collections[collection].create(data);
+
+  const countItems = (collection, filter = {}) =>
+    collections[collection].countDocuments(filter);
+  return { find, findById, update, del, create, countItems };
+})();
+
+export default mongoDB;
+
+otpModal.js:
+import mongoose from "mongoose";
+import Schema from "./tempSchema.js";
+const OTP = mongoose.model("OTP", Schema);
+
+export default OTP;
+
+taskModal.js:
+import mongoose from "mongoose";
+import Schema from "./taskSchema.js";
+
+const task = new mongoose.model("task", Schema);
+
+export default task;
+
+taskSchema.js:
+import mongoose from "mongoose";
+
+const Schema = new mongoose.Schema(
+  {
+    title: { type: String, required: true },
+    isComplete: { type: Boolean, default: false },
+    updateAt: { type: Date },
+    userId: { type: String, required: true },
+    description: { type: String },
+    priority: { type: Number, required: true },
+  },
+  { timestamps: true },
+);
+
+export default Schema;
+
+tempSchema.js:
+import mongoose from "mongoose";
+
+const Schema = new mongoose.Schema(
+  {
+    email: { type: String, required: true },
+    username: { type: String, required: true },
+    hash: { type: String, required: true },
+    salt: { type: String, required: true },
+    role: { type: String, required: true },
+
+    isEmailVerified: { type: Boolean, default: false },
+    expireAt: {
+      type: Date,
+      index: { expires: 0 },
+    },
+  },
+
+  { timestamps: true },
+);
+
+export default Schema;
+
+userModal.js:
+import mongoose from "mongoose";
+import Schema from "./userSchema.js";
+
+const userModal = mongoose.model("user", Schema);
+
+export default userModal;
+
+userSchema.js:
+import mongoose from "mongoose";
+
+const Schema = new mongoose.Schema(
+  {
+    email: { type: String, required: true },
+    username: { type: String, required: true },
+    hash: { type: String, required: true },
+    salt: { type: String, required: true },
+    role: { type: String, required: true },
+    isEmailVerified: { type: Boolean, default: false },
+  },
+  { timestamps: true },
+);
+
+export default Schema;
+
+------------------------------Folder routes ---------------
+task.route.js:
+import express from "express";
+const router = express.Router();
+
+// Middleware
+import validateMiddleware from "../middlewares/validate.middleware.js";
+
+// Task validation
+import validation from "../dtos/task.validation.js";
+
+import updateHandler from "../controller/task/update.controller.js";
+import getAllHandler from "../controller/task/getAll.controller.js";
+import createHandler from "../controller/task/create.controller.js";
+import deleteHandler from "../controller/task/delete.controller.js";
+import getByIdHandler from "../controller/task/getById.controller.js";
+
+// Get all tasks
+router.get("/", getAllHandler);
+
+// Get task by task ID
+router.get("/:id", getByIdHandler);
+
+// Create task
+router.post("/", validateMiddleware(validation.create), createHandler);
+
+// Update task
+router.patch("/:id", validateMiddleware(validation.update), updateHandler);
+
+// Delete task
+router.delete("/:id", deleteHandler);
+
+export default router;
+
+user.routes.js:
+import express from "express";
+import passport from "passport";
+
+// Controllers
+import changePasswordHandler from "../controller/user/changePass.controller.js";
+import getUserHandler from "../controller/user/get.controller.js";
+import signupHandler from "../controller/user/signup.controller.js";
+import updateUserHandler from "../controller/user/update.controller.js";
+import deleteHandler from "../controller/user/delete.controller.js";
+import resetPasswordHandler from "../controller/user/resetPassword.controller.js";
+import createHandler from "../controller/user/create.controller.js";
+import logoutHandler from "../controller/user/logout.controller.js";
+import passportLoginHandler from "../controller/user/passportLogin.controller.js";
+import updatePasswordHandler from "../controller/user/updatePassword.controller.js";
+
+// Validation Schema
+import validation from "../dtos/user.validation.js";
+
+// Middlewares
+import validateMiddleware from "../middlewares/validate.middleware.js";
+import rateLimitingMiddleware from "../middlewares/rateLimiting.middleware.js";
+import isAuthenticatedMiddleWare from "../middlewares/isAuthenticated.middleware.js";
+import forgetPasswordHandler from "../controller/user/forgetPassword.controller.js";
+
+const router = express.Router();
+
+// Get user
+router.get("/", isAuthenticatedMiddleWare, getUserHandler);
+
+// Get user
+router.get("/logout", isAuthenticatedMiddleWare, logoutHandler);
+
+// Signup user
+router.post(
+  "/signup",
+  rateLimitingMiddleware,
+  validateMiddleware(validation.create),
+  signupHandler,
+);
+
+//create user
+router.get("/create-user/:token", createHandler);
+
+// Login user
+router.post(
+  "/login",
+  rateLimitingMiddleware,
+  validateMiddleware(validation.login),
+  passportLoginHandler,
+);
+
+// Reset password
+router.get("/auth/reset-password/:id", resetPasswordHandler);
+
+// Reset password
+router.post(
+  "/auth/reset-password/update",
+  validateMiddleware(validation.resetPass),
+  updatePasswordHandler,
+);
+
+// Reset password
+router.post(
+  "/auth/forget-password",
+  validateMiddleware(validation.forgetPassword),
+  forgetPasswordHandler,
+);
+
+// Update user
+router.patch(
+  "/:id",
+  isAuthenticatedMiddleWare,
+  validateMiddleware(validation.update),
+  updateUserHandler,
+);
+
+// Change password
+router.put(
+  "/auth/change-password/:id",
+  validateMiddleware(validation.changePass),
+  changePasswordHandler,
+);
+
+// Delete user
+router.delete("/:id", deleteHandler);
+
+export default router;
+
+
+------------------------------Folder services ---------------
+countItems.js:
+import mongoDB from "../models/mongoDB.js";
+
+export default async function countItems(collection, filter) {
+  try {
+    const response = await mongoDB.countItems(collection, filter);
+
+    return response;
+  } catch (error) {
+    console.log(error);
+
+    throw error;
+  }
+}
+
+createTask.js:
+import mongoDB from "../models/mongoDB.js";
+import countItems from "./countItems.js";
+
+export default async function createTask(data) {
+  try {
+    let totalItem = await countItems("Task", { userId: data.userId });
+
+    // !data.priority is undefined, null, or empty
+    if (
+      data.priority === undefined ||
+      data.priority === 0 ||
+      data.priority === null
+    ) {
+      data.priority = totalItem + 1;
+    }
+
+    // Create task
+    const response = await mongoDB.create("Task", data);
+
+    return response;
+  } catch (error) {
+    console.log(error);
+    throw error;
+  }
+}
+
+createUser.js:
+import mongoDB from "../models/mongoDB.js";
+export default async function createUser(response) {
+  try {
+    // find user
+    const otp = await mongoDB.findById("OTP", String(response._id));
+
+    // Check if user exist in temp collection
+    if (otp === null)
+      throw {
+        status: 410,
+        error: "Your session has expired. Please log in again.",
+      };
+
+    // update email verified
+    otp.isEmailVerified = true;
+    // Destructuring
+    const { username, email, hash, salt, isEmailVerified, role } = otp;
+    const newUser = { username, email, hash, salt, isEmailVerified, role };
+    // Create user
+    const user = await mongoDB.create("User", newUser);
+    return user;
+  } catch (error) {
+    throw error;
+  }
+}
+
+deleteTask.js:
+import mongoDB from "../models/mongoDB.js";
+
+export default async function deleteTask(id, uId) {
+  try {
+    const response = await mongoDB.del("Task", { _id: id, userId: uId });
+    if (response === null) throw response;
+    return response;
+  } catch (error) {
+    throw { error: "Bad request!", status: 400 };
+  }
+}
+
+getAllTask.js:
+import mongoDB from "../models/mongoDB.js";
+
+export default async function getAllTasks(id, url) {
+  try {
+    // Extract all params from URL. (It returns a string)
+    const queryParameters = new URL(url).searchParams;
+
+    const URLAllParams = new URLSearchParams(queryParameters);
+
+    const params = { page: undefined, limit: undefined };
+
+    for (const [key, value] of URLAllParams.entries()) {
+      params[key] = Number(value);
+    }
+
+    const page = params.page || 1;
+
+    let limit = params.limit;
+
+    if (limit >= 50) {
+      limit = 50;
+    } else {
+      limit = limit || 10;
+    }
+
+    const skip = (page - 1) * limit;
+
+    const response = await mongoDB.find("Task", { userId: id }, null, {
+      skip,
+      limit,
+    });
+
+    const totalItems = await mongoDB.countItems("Task", { userId: id });
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+
+    const hasNext = page < totalPages;
+    const hasPrev = page > 1;
+
+    return {
+      data: response,
+      pagination: {
+        page,
+        totalItems,
+        totalPages,
+        hasNext,
+        hasPrev,
+      },
+    };
+  } catch (error) {
+    console.log(error);
+
+    throw error;
+  }
+}
+
+getTaskById:
+import mongoDB from "../models/mongoDB.js";
+export default async function getTaskById(taskId, userId) {
+  try {
+    const response = await mongoDB.findById("Task", taskId);
+    if (userId !== response.userId) {
+      throw { error: "Action Rejected!", status: 400 };
+    }
+    if (response === null) {
+      throw { error: "No such data found!", status: 400 };
+    }
+    return { data: response };
+  } catch (error) {
+    throw error;
+  }
+}
+
+getUser.js:
+import mongoDB from "../models/mongoDB.js";
+
+export default async function getUser(filter) {
+  try {
+    const response = await mongoDB.find("User", filter);
+    if (response === null) throw response;
+    return response;
+  } catch (error) {
+    throw error;
+  }
+}
+
+getUserById:
+import mongoDB from "../models/mongoDB.js";
+
+export default async function getUser(id) {
+  try {
+    const response = await mongoDB.findById("User", id);
+    if (response === null) throw response;
+    return response;
+  } catch (error) {
+    throw error;
+  }
+}
+
+
+sendEmail.js:
+import nodemailer from "nodemailer";
+
+export default async function sendEmail(recipientEmail, token, link) {
+  try {
+    const transporter = nodemailer.createTransport({
+      service: "gmail",
+      auth: {
+        user: process.env.EMAIL,
+        pass: process.env.EMAIL_PASS,
+      },
+    });
+
+    const options = {
+      from: process.env.EMAIL,
+      to: recipientEmail,
+      subject: "Email verification - Task-management",
+      html: `<a href="http://localhost:${process.env.PORT}${link}${token}">Click this link to verify</a>`,
+    };
+
+    const response = await transporter.sendMail(options);
+    return response;
+  } catch (error) {
+    throw error;
+  }
+}
+
+
+signUp.js
+import mongoDB from "../models/mongoDB.js";
+import jwt from "../utils/jwt.js";
+import password from "../utils/password.js";
+import sendEmail from "./sendEmail.js";
+
+export default async function createUser(body) {
+  try {
+    //Find email in collection
+    const user = await mongoDB.find(
+      "User",
+      { email: body.email },
+      { email: true },
+      { skip: 0, limit: 1 },
+    );
+
+    // IS email exist?
+    if (user.length) {
+      throw { error: "This email is already taken!", status: 409 };
+    }
+
+    // Generate hash and salt
+    const salt = password.salt();
+    const hash = password.hash(body.password, salt);
+
+    // Assign hash, salt, and role to body
+    body.hash = hash;
+    body.salt = salt;
+    body.role = "user";
+    body.expireAt = new Date(Date.now() + 15 * 60 * 1000); //15 minutes
+
+    // Create  user in OTP
+    const tempUser = await mongoDB.create("OTP", body);
+
+    // Generate email verification code or OTP
+    const verificationToken = jwt.token(
+      { _id: tempUser._id },
+      process.env.EMAIL_SECRET_KEY,
+      process.env.EMAIL_EXPIRY_TIME,
+    );
+
+    // Send user verification email
+    await sendEmail(
+      tempUser.email,
+      verificationToken,
+      "/api/v1/user/create-user/",
+    );
+
+    // Send response
+    return { msg: "Please verify you email" };
+  } catch (error) {
+    throw error;
+  }
+}
+
+updatePassword.js:
+import mongoDB from "../models/mongoDB.js";
+
+export default async function updatePassword(id, hash, salt) {
+  try {
+    await mongoDB.update("User", { _id: id }, { hash, salt });
+  } catch (error) {
+    throw error;
+  }
+}
+
+updateTask.js:
+import mongoose from "mongoose";
+import mongoDB from "../models/mongoDB.js";
+import countItems from "./countItems.js";
+
+export default async function updateTask(id, uId, data) {
+  try {
+    let totalItem = await countItems("Task", { userId: data.userId });
+
+    // !data.priority is undefined, null, or empty
+    if (
+      data.priority === undefined ||
+      data.priority === 0 ||
+      data.priority === null
+    ) {
+      data.priority = totalItem + 1;
+    }
+
+    // Update Task
+    const response = await mongoDB.update(
+      "Task",
+      { _id: id, userId: uId },
+      data,
+    );
+
+    // Check priority
+    const sameTaskPriorities = await mongoDB.find("Task", {
+      _id: { $ne: id },
+      userId: data.userId,
+      priority: data.priority,
+    });
+
+    // If found:
+    if (sameTaskPriorities.length) {
+      const foundId = sameTaskPriorities[0]._id;
+
+      const changePriority = await mongoDB.update(
+        "Task",
+        { _id: foundId },
+        { priority: totalItem + 1 },
+      );
+    }
+
+    // The task did not found
+    if (response === null) throw { error: "No such data found!", status: 400 };
+
+    return response;
+  } catch (error) {
+    throw error;
+  }
+}
+
+updateUser.js:
+import mongoDB from "../models/mongoDB.js";
+
+export default async function updateUser(id, data) {
+  try {
+    const response = await mongoDB.update("User", { _id: id }, data);
+    if (response === null) throw response;
+    return response;
+  } catch (error) {
+    throw error;
+  }
+}
+
+verifyEmail.js:
+import mongoDB from "../models/mongoDB.js";
+import jwt from "../utils/jwt.js";
+
+export default async function verifyEmail(verifyToken) {
+  try {
+    // Verify Token
+    const verify = jwt.verify(verifyToken, process.env.EMAIL_SECRET_KEY);
+    return verify;
+  } catch (error) {
+    throw error;
+  }
+}
+
+
+
+
+--------------app.js-----------------
+// Packages
+import express from "express";
+import passport from "passport";
+import cors from "cors";
+import path from "path";
+import flash from "connect-flash";
+
+// Utils
+import dirName from "./utils/dirname.js";
+
+// Middleware
+import errorHandlerMiddleware from "./middlewares/errorHandler.middleware.js";
+import isAuthenticated from "./middlewares/isAuthenticated.middleware.js";
+
+// HTTP Task routes
+import taskRouter from "./routes/task.routes.js";
+
+// HTTP User routes
+import userRoute from "./routes/user.routes.js";
+import sessionConfig from "./config/session.config.js";
+
+const app = express();
+
+// Config cors
+app.use(
+  cors({
+    origin: "http://localhost:5173",
+    optionsSuccessStatus: 200,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    credentials: true,
+  }),
+);
+
+// Parse json
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Setup view engine
+app.set("view engine", "ejs");
+app.set("views", path.join(dirName, "..", "views"));
+
+// Add session config
+app.use(sessionConfig);
+
+// Initialize passport and connect session with passport
+app.use(passport.initialize());
+app.use(passport.session());
+
+// connect flash
+app.use(flash());
+
+// Flash middleware
+app.use((req, res, next) => {
+  // Your custom validation errors
+  res.locals.validation_errors = req.flash("validation_msg");
+  next();
+});
+
+// Passport and local strategy config
+import "./config/passport.config.js";
+
+// Task API/
+app.use("/api/v1/task", isAuthenticated, taskRouter);
+
+// User API/
+app.use("/api/v1/user", userRoute);
+
+// Error middleware
+app.use(errorHandlerMiddleware);
+export default app;
+
+
+
+--------------server.js-------------
+import "dotenv/config";
+
+import server from "./app.js";
+import "./config/connectDB.js";
+
+const port = process.env.PORT;
+
+server.listen(port, () => console.log("Port is listening on " + port));
+
+
+
+-----------------------utils---------------------
+dirname.js:
+export default import.meta.dirname;
+
+jwt.js:
+import webToken from "jsonwebtoken";
+
+const jwt = (() => {
+  const token = (payload, securityKey, expiryDate) =>
+    webToken.sign(payload, securityKey, {
+      expiresIn: expiryDate,
+    });
+
+  const verify = (token, securityKey) => {
+    try {
+      return webToken.verify(token, securityKey);
+    } catch (error) {
+      if (error.name === "TokenExpiredError") {
+        throw {
+          error: "Your session has expired. Please log in again.",
+          status: 410,
+        };
+      }
+      if (error.name === "JsonWebTokenError") {
+        console.log("JWT RUNS");
+        throw {
+          error: "Invalid or tampered token. Access denied.",
+          status: 401,
+        };
+      }
+      throw { error: "Authentication failed.", status: 410 };
+    }
+  };
+
+  return { verify, token };
+})();
+
+export default jwt;
+
+
+password.js:
+import crypto from "crypto";
+const password = (() => {
+  const salt = () => crypto.randomBytes(16).toString("hex");
+
+  const hash = (password, salt) =>
+    crypto.scryptSync(password, salt, 64).toString("hex");
+
+  const verify = (password, userHash, userSalt) => {
+   
+    const hash = crypto.scryptSync(password, userSalt, 64).toString("hex");
+    return hash === userHash;
+  };
+
+  return { salt, hash, verify };
+})();
+
+export default password;
+
+
+validationErrorHandler.js:
+export default function validationErrorHandler(e) {
+  return e.issues.map((err) => ({
+    field: err.path[0],
+    error: err.message,
+  }))[0];
+}
+
+
+---------------------------views-------------------
+----------- view > pages ---------
+resetPassword.ejs:
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <%-include("../partials/head");%>
+  </head>
+  <body class="container">
+    <header><%-include("../partials/header")%></header>
+    <main>
+      <div class="p-5 mb-4 bg-light rounded-3">
+        <form method="post" action="/api/v1/user/auth/reset-password/update">
+          <small
+            id="exampleInputPassword2"
+            class="form-text  text-danger mb-5"
+            >
+              <% if (validation_errors && validation_errors.length > 0) { %>
+                  <%= validation_errors[0].error %>
+              <% } %>
+            </small
+          >
+          <div class="form-group">
+            <label for="exampleInputEmail1">New password</label>
+            <input
+              type="password"
+              class="form-control"
+              id="exampleInputPassword2"
+              aria-describedby="emailHelp"
+              name="password"
+            />
+            <small id="exampleInputPassword2" class="form-text text-muted"
+              >Type your new password</small
+            >
+          </div>
+          <div class="form-group mt-3">
+            <label for="exampleInputPassword1">Confirm password</label>
+            <input
+              type="password"
+              class="form-control"
+              id="exampleInputPassword1"
+              name="confirmPassword"
+            />
+          </div>
+          <input
+              type="hidden"
+              name="id"
+              value=<%=id%>
+            />
+          <button type="submit" class="btn btn-primary mt-3">Submit</button>
+        </form>
+      </div>
+    </main>
+  </body>
+  <footer><%-include("../partials/footer")%></footer>
+</html>
+
+--------------- view > partials----------
+footer.ejs:
+<p class="text-center text-muted">&copy; Copyright 2026 The Awesome People</p>
+
+head.ejs:
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EJS Is Fun</title>
+
+<!-- CSS (load bootstrap from a CDN) -->
+<link
+  rel="stylesheet"
+  href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css"
+/>
+<style>
+  body {
+    padding-top: 50px;
+  }
+</style>
+
+header.ejs:
+<nav class="navbar navbar-expand-lg navbar-light bg-light">
+  <h1>Reset password</h1>
+</nav>

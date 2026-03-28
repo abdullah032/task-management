@@ -1,0 +1,77 @@
+ TASK MANAGEMENT
+=> Requirements:
+	/tasks
+		◼ GET:
+			◼ Desc: Returns all the todos
+			◼ Response Type: JSON
+			◼ Response structure: tasks:[] jwtToken:String}
+			◼ Search:
+				◼ Desc: Find task based on given query parameters.
+				◼ Success Response : {task:{}, Status:$ref/DELETE/success response}
+				◼ Failed Response: {error:No task found, Status:400}// Invalid query			
+		 		◼ Query Parameters:
+					◼ task: title
+					◼ year: year date
+					◼ month: year month
+					◼ date: 12
+	
+		◼ POST:
+			◼ Desc: create new task
+			◼ Request body: {title:String}
+			◼ Request Type: $ref/GET
+			◼ Success Response: {Status:201}
+			◼ Failed Response: {Status: 400 | 500}
+		◼ DELETE
+			◼ Desc: Delete task by ID
+			◼ Parameter: todos/{todoID}
+			◼ Request Type: $ref/GET
+			◼ Success Response : {Status:200}
+			◼ Failed Response: {Status:$ref/POST/Faild Response}
+		◼ PATCH:
+			◼ Desc: Update the task.
+			◼ Response body: {[field_name]:value}
+			◼ Success Response: {task:{}, status:$ref/DELETE/Success Response}
+			
+		◼ Tasks (Type):
+			◼ ID:UUID
+			◼ Title: String
+			◼ isComplete: Boolean
+			◼ createdAt: Date
+			◼ updateAt: date
+			◼ userId: String
+			◼ Description: String
+
+		◼ User (Type):
+			◼ email: String
+			◼ username: String
+			◼ hash: String
+			◼ salt: String
+			◼ role: String (user | admin)
+			◼ createdAt: Date
+			
+
+		◼ Pagination:
+			◼ Parameter
+				◼ page: String (1,2..)
+				limit: String (10, 50 ...)
+			◼ Default limit: 10
+			◼ Max limit: 50
+			◼ Response Type: $ref/GET/ Response Type
+			◼ Success Response : {task:{}, Status:$ref/DELETE/success response}
+			◼ Failed Response: {tasks:[], Status:400}// Invalid query
+
+		◼ Rate limiting:
+			◼ signup limit: 10
+			◼ login limit : 10
+			◼ Response Type: $ref/GET/ Response type
+			◼ Response: {Status:429, error:"Too many request"}
+
+
+
+		◼ Authentication:
+			◼ Desc: Client proves identity on every request
+			◼ Request body: {"Authorization": `Bearer ${token}`}
+			◼ Referesh Token: Cookies:token=[ String ]
+			◼ Success Response: {msg:"Successfully Authenticated",status:200}
+			◼ Failed Response: {msg:"Authentication failed",status:401}
+				

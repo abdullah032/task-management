@@ -1,0 +1,110 @@
+Folder structure has been created.
+/src
+  /config         # Environment variables & DB connection
+  /controllers    # Handles req/res logic
+  /dtos           # Data Transfer Objects (Zod schemas)
+  /middlewares    # Auth, Rate-limiting, Error handling
+  /models         # Mongoose Schemas
+  /routes         # Express Route definitions
+  /services       # Business logic (The "Brain" of the app)
+  app.ts          # Express setup
+  server.ts       # Entry point
+
+
+
+
+app.js
+import express from "express";
+
+// HTTP Task routers
+import taskRouter from "./routes/task.routes.js";
+
+const app = express();
+
+app.use(express.json());
+
+const port = 3000;
+
+// Handle root GET /
+app.use("/", taskRouter);
+
+app.listen(port, () => console.log("Port is listening on " + port));
+
+
+-------------Controller------------
+task.routes.js
+import express from "express";
+const router = express.Router();
+
+import {
+  patchHandler,
+  getHandler,
+  postHandler,
+  deleteHandler,
+} from "../controller/task.controller.js";
+
+router.get("/", getHandler);
+
+router.post("/", postHandler);
+
+router.patch("/", patchHandler);
+
+router.delete("/", deleteHandler);
+
+export default router;
+
+-------------------routes-------------
+task.routes.js
+import express from "express";
+const router = express.Router();
+
+import {
+  patchHandler,
+  getHandler,
+  postHandler,
+  deleteHandler,
+} from "../controller/task.controller.js";
+
+router.get("/", getHandler);
+
+router.post("/", postHandler);
+
+router.patch("/", patchHandler);
+
+router.delete("/", deleteHandler);
+
+export default router;
+
+
+---------------------------------
+package.json
+{
+  "name": "task-management",
+  "version": "1.0.0",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "nodemon src/app.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "dotenv": "^17.3.1",
+    "express": "^5.2.1",
+    "ioredis": "^5.10.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.2.4",
+    "rate-limiter-flexible": "^9.1.1",
+    "redis": "^5.11.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  }
+}
+
+
+
